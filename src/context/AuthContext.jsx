@@ -62,8 +62,9 @@ export const useAuth = () => useContext(AuthContext);
 export function homeByRole(role) {
   switch (role) {
     case "admin":
-    case "owner":
       return "/admin";
+    case "owner":
+      return "/owner";
     case "staff":
       return "/staff";
     default:

@@ -45,13 +45,18 @@ export default function App() {
             <Route path="/user" element={<RoleHome area="customer" />} />
           </Route>
 
-          {/* Nhân viên và Admin (gộp chủ sân + admin) */}
-          <Route element={<ProtectedRoute roles={["staff", "admin", "owner"]} />}>
+          {/* Nhân viên */}
+          <Route element={<ProtectedRoute roles={["staff", "owner", "admin"]} />}>
             <Route path="/staff" element={<RoleHome area="staff" />} />
           </Route>
 
-          {/* Admin (gộp chủ sân + admin) */}
-          <Route element={<ProtectedRoute roles={["admin", "owner"]} />}>
+          {/* Chủ sân */}
+          <Route element={<ProtectedRoute roles={["owner", "admin"]} />}>
+            <Route path="/owner" element={<RoleHome area="owner" />} />
+          </Route>
+
+          {/* Quản trị viên */}
+          <Route element={<ProtectedRoute roles={["admin"]} />}>
             <Route path="/admin" element={<RoleHome area="admin" />} />
           </Route>
         </Routes>

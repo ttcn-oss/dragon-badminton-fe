@@ -1,20 +1,49 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useAuth } from "../context/AuthContext";
 import { AREAS } from "../config/menus";
 import Logo from "../components/Logo";
-import CustomerBookingPanel from "../components/CustomerBookingPanel";
-
+import KhachHangDatSan from "../components/KhachHangDatSan";
+import KhachHangCacTab from "../components/KhachHangCacTab";
+import QuanLyNguoiDung from "../components/QuanLyNguoiDung";
+import QuanLySan from "../components/QuanLySan";
+import TongQuanAdmin from "../components/TongQuanAdmin";
+import NhanVienDonDatSan from "../components/NhanVienDonDatSan";
+import NhanVienCacTab from "../components/NhanVienCacTab";
 export default function RoleHome({ area }) {
   const { user, logout } = useAuth();
   const { title, menu } = AREAS[area] || AREAS.customer;
   const [selectedMenu, setSelectedMenu] = useState(menu[0]);
 
+  useEffect(() => {
+    setSelectedMenu(menu[0]);
+  }, [area, menu]);
+
+  const tenTab = (selectedMenu || "").toLowerCase();
+  const isStaffBookingTab =
+    area === "staff" &&
+    (tenTab.includes("đơn") || tenTab.includes("đặt") || tenTab.includes("tổng quan"));
   const isCustomerBookingTab =
     area === "customer" &&
     (selectedMenu === "Đặt sân" || selectedMenu === "Lịch sân trống");
 
+  const isAdminOverviewTab =
+    area === "admin" && tenTab.includes("tổng quan");
+
+  const isAdminUsersTab =
+    area === "admin" &&
+    (tenTab.includes("người dùng") || tenTab.includes("tài khoản"));
+
+  const isCourtManagementTab =
+    (area === "owner" || area === "admin") && tenTab.includes("sân");
+
   return (
-    <div style={{ minHeight: "100vh", background: "#f8fafc", fontFamily: "system-ui, -apple-system, sans-serif" }}>
+    <div
+      style={{
+        minHeight: "100vh",
+        background: "#f8fafc",
+        fontFamily: "system-ui, -apple-system, sans-serif",
+      }}
+    >
       {/* Thanh Header nằm ngang */}
       <header
         style={{
@@ -32,8 +61,24 @@ export default function RoleHome({ area }) {
           boxShadow: "0 4px 12px rgba(0, 0, 0, 0.15)",
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: 20, overflowX: "auto", flex: 1 }}>
-          <div style={{ width: 44, height: 44, flexShrink: 0, overflow: "hidden", borderRadius: 8 }}>
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 20,
+            overflowX: "auto",
+            flex: 1,
+          }}
+        >
+          <div
+            style={{
+              width: 44,
+              height: 44,
+              flexShrink: 0,
+              overflow: "hidden",
+              borderRadius: 8,
+            }}
+          >
             <Logo />
           </div>
 
@@ -64,7 +109,14 @@ export default function RoleHome({ area }) {
           </nav>
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 12, flexShrink: 0 }}>
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 12,
+            flexShrink: 0,
+          }}
+        >
           <span style={{ fontSize: 14, fontWeight: 600 }}>{user?.name}</span>
           <span
             style={{
@@ -100,12 +152,31 @@ export default function RoleHome({ area }) {
 
       {/* Nội dung chính */}
       <main style={{ maxWidth: 1440, margin: "0 auto", padding: 24 }}>
-        <h1 style={{ margin: "0 0 18px", fontSize: 28, fontWeight: 700, color: "#991b1b" }}>
+        <h1
+          style={{
+            margin: "0 0 18px",
+            fontSize: 28,
+            fontWeight: 700,
+            color: "#991b1b",
+          }}
+        >
           {selectedMenu}
         </h1>
 
-        {isCustomerBookingTab ? (
-          <CustomerBookingPanel />
+       {isCustomerBookingTab ? (
+          <KhachHangDatSan onChuyenTab={setSelectedMenu} />
+        ) : area === "customer" ? (
+          <KhachHangCacTab tabName={selectedMenu} onChuyenTab={setSelectedMenu} />
+        ) : isStaffBookingTab ? (
+          <NhanVienDonDatSan />
+        ) : area === "staff" ? (
+          <NhanVienCacTab tabName={selectedMenu} />
+        ) : isAdminOverviewTab ? (
+          <TongQuanAdmin onSelectMenu={setSelectedMenu} />
+        ) : isAdminUsersTab ? (
+          <QuanLyNguoiDung />
+        ) : isCourtManagementTab ? (
+          <QuanLySan />
         ) : (
           <p>
             Vai trò: <b>{title}</b> ({user?.role}) — Màn hình đang xây dựng.

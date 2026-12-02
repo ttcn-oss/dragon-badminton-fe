@@ -1,4 +1,4 @@
-import { BrowserRouter, Link, Route, Routes } from "react-router-dom";
+import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { AuthProvider, homeByRole, useAuth } from "./context/AuthContext";
 import ProtectedRoute from "./components/ProtectedRoute";
 import LoginPage from "./pages/LoginPage";
@@ -6,29 +6,17 @@ import RegisterPage from "./pages/RegisterPage";
 import RoleHome from "./pages/RoleHome";
 
 function Home() {
-  const { user, logout } = useAuth();
-  return (
-    <div style={{ padding: 24 }}>
-      <h1>Dragon Badminton</h1>
-      {user ? (
-        <>
-          <p>
-            Xin chào {user.name} ({user.role})
-          </p>
-          <p>
-            <Link to={homeByRole(user.role)}>Vào trang của tôi</Link>
-          </p>
-          <button type="button" onClick={logout}>
-            Đăng xuất
-          </button>
-        </>
-      ) : (
-        <p>
-          <Link to="/login">Đăng nhập</Link> | <Link to="/register">Đăng ký</Link>
-        </p>
-      )}
-    </div>
-  );
+  const { user, loading } = useAuth();
+
+  if (loading) {
+    return <div style={{ padding: 24 }}>Đang tải...</div>;
+  }
+
+  if (!user) {
+    return <Navigate to="/login" replace />;
+  }
+
+  return <Navigate to={homeByRole(user.role)} replace />;
 }
 
 export default function App() {

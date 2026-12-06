@@ -9,6 +9,7 @@ import QuanLySan from "../components/QuanLySan";
 import TongQuanAdmin from "../components/TongQuanAdmin";
 import NhanVienDonDatSan from "../components/NhanVienDonDatSan";
 import NhanVienCacTab from "../components/NhanVienCacTab";
+
 export default function RoleHome({ area }) {
   const { user, logout } = useAuth();
   const { title, menu } = AREAS[area] || AREAS.customer;
@@ -21,7 +22,7 @@ export default function RoleHome({ area }) {
   const tenTab = (selectedMenu || "").toLowerCase();
   const isStaffBookingTab =
     area === "staff" &&
-    (tenTab.includes("đơn") || tenTab.includes("đặt") || tenTab.includes("tổng quan"));
+    (tenTab.includes("đơn") || tenTab.includes("tổng quan"));
   const isCustomerBookingTab =
     area === "customer" &&
     (selectedMenu === "Đặt sân" || selectedMenu === "Lịch sân trống");
@@ -34,7 +35,7 @@ export default function RoleHome({ area }) {
     (tenTab.includes("người dùng") || tenTab.includes("tài khoản"));
 
   const isCourtManagementTab =
-    (area === "owner" || area === "admin") && tenTab.includes("sân");
+    area === "admin" && tenTab.includes("sân");
 
   return (
     <div
@@ -163,7 +164,7 @@ export default function RoleHome({ area }) {
           {selectedMenu}
         </h1>
 
-       {isCustomerBookingTab ? (
+        {isCustomerBookingTab ? (
           <KhachHangDatSan onChuyenTab={setSelectedMenu} />
         ) : area === "customer" ? (
           <KhachHangCacTab tabName={selectedMenu} onChuyenTab={setSelectedMenu} />
@@ -171,6 +172,8 @@ export default function RoleHome({ area }) {
           <NhanVienDonDatSan />
         ) : area === "staff" ? (
           <NhanVienCacTab tabName={selectedMenu} />
+        ) : area === "owner" ? (
+          <QuanLySan tabName={selectedMenu} onChuyenTab={setSelectedMenu} />
         ) : isAdminOverviewTab ? (
           <TongQuanAdmin onSelectMenu={setSelectedMenu} />
         ) : isAdminUsersTab ? (

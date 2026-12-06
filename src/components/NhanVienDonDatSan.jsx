@@ -1,9 +1,12 @@
-import { useMemo, useState } from "react";
-import { docDonKhachHang, luuDonKhachHang } from "./KhachHangDatSan";
+import { useEffect, useMemo, useState } from "react";
+import api, { getErrors } from "../api/client";
 import "../dashboard.css";
 
 function layHomNay() {
-  return new Date().toISOString().slice(0, 10);
+  const d = new Date();
+  const thang = String(d.getMonth() + 1).padStart(2, "0");
+  const ngay = String(d.getDate()).padStart(2, "0");
+  return `${d.getFullYear()}-${thang}-${ngay}`;
 }
 
 function nhanTrangThai(status) {
@@ -11,8 +14,8 @@ function nhanTrangThai(status) {
     case "checked_in":
       return { text: "Đã check-in", cls: "qls-badge--active" };
     case "confirmed":
-      return { text: "Đã xác nhận", cls: "qls-badge--active" };
-    case "pending_payment":
+      return { text: "Đã thanh toán", cls: "qls-badge--active" };
+    case "pending":
       return { text: "Chờ thanh toán", cls: "kh-badge--pending" };
     case "cancelled":
       return { text: "Đã hủy", cls: "qls-badge--maintenance" };
@@ -25,15 +28,30 @@ export default function NhanVienDonDatSan() {
   const [ngayLoc, setNgayLoc] = useState(layHomNay);
   const [trangThaiLoc, setTrangThaiLoc] = useState("all");
   const [tuKhoa, setTuKhoa] = useState("");
-  const [dsDon, setDsDon] = useState(() => docDonKhachHang());
-  const [thongBao, setThongBao] = useState("");
+  const [dsDon, setDsDon] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [thongBao, setThongBao] = useState(null); // { type, text }
+
+  function taiLai() {
+    api
+      .get("/staff/bookings")
+      .then((res) => setDsDon(Array.isArray(res.data) ? res.data : []))
+      .catch((err) => setThongBao({ type: "error", text: getErrors(err).message }))
+      .finally(() => setLoading(false));
+  }
+
+  useEffect(() => {
+    taiLai();
+    const timer = setInterval(taiLai, 10000); // tự làm mới 10 giây/lần
+    return () => clearInterval(timer);
+  }, []);
 
   const thongKe = useMemo(() => {
     const donTheoNgay = dsDon.filter((d) => !ngayLoc || d.date === ngayLoc);
     return {
       tong: donTheoNgay.length,
-      choThanhToan: donTheoNgay.filter((d) => d.status === "pending_payment").length,
-      daXacNhan: donTheoNgay.filter((d) => d.status === "confirmed").length,
+      choThanhToan: donTheoNgay.filter((d) => d.status === "pending").length,
+      daThanhToan: donTheoNgay.filter((d) => d.status === "confirmed").length,
       daCheckIn: donTheoNgay.filter((d) => d.status === "checked_in").length,
     };
   }, [dsDon, ngayLoc]);
@@ -43,39 +61,56 @@ export default function NhanVienDonDatSan() {
     return dsDon.filter((don) => {
       const khopNgay = !ngayLoc || don.date === ngayLoc;
       const khopTrangThai = trangThaiLoc === "all" || don.status === trangThaiLoc;
-      const danhSachSlotText = (don.slots || [])
+      const slotText = (don.slots || [])
         .map((s) => `${s.court_name} ${s.slot}`)
         .join(" ")
         .toLowerCase();
       const khopTuKhoa =
-        !q ||
-        String(don.code || "").toLowerCase().includes(q) ||
-        String(don.note || "").toLowerCase().includes(q) ||
-        danhSachSlotText.includes(q);
-
+        !q || String(don.code || "").toLowerCase().includes(q) || slotText.includes(q);
       return khopNgay && khopTrangThai && khopTuKhoa;
     });
   }, [dsDon, ngayLoc, trangThaiLoc, tuKhoa]);
 
-  function capNhatTrangThaiDon(code, trangThaiMoi, loiNhan) {
-    const capNhat = docDonKhachHang().map((d) =>
-      d.code === code
-        ? {
-            ...d,
-            status: trangThaiMoi,
-            checked_in_at:
-              trangThaiMoi === "checked_in" ? new Date().toISOString() : d.checked_in_at,
-          }
-        : d
+  async function checkIn(code) {
+    try {
+      await api.post(`/bookings/${code}/check-in`);
+      setThongBao({ type: "success", text: `Đã check-in khách cho đơn ${code}.` });
+      taiLai();
+    } catch (err) {
+      setThongBao({ type: "error", text: getErrors(err).message });
+    }
+  }
+
+  async function huyDon(code) {
+    if (!window.confirm(`Hủy đơn ${code}?`)) return;
+    try {
+      await api.post(`/bookings/${code}/cancel`);
+      setThongBao({ type: "success", text: `Đã hủy đơn ${code}.` });
+      taiLai();
+    } catch (err) {
+      setThongBao({ type: "error", text: getErrors(err).message });
+    }
+  }
+
+  if (loading) {
+    return (
+      <div className="qls-table-box">
+        <p className="qls-loading">Đang tải danh sách đơn...</p>
+      </div>
     );
-    luuDonKhachHang(capNhat);
-    setDsDon(capNhat);
-    setThongBao(loiNhan);
   }
 
   return (
     <div className="qls-wrap">
-      {thongBao && <div className="qls-alert qls-alert--success">{thongBao}</div>}
+      {thongBao && (
+        <div
+          className={`qls-alert ${
+            thongBao.type === "success" ? "qls-alert--success" : "qls-alert--error"
+          }`}
+        >
+          {thongBao.text}
+        </div>
+      )}
 
       <div className="qls-stats">
         <div className="qls-stat-card">
@@ -89,9 +124,9 @@ export default function NhanVienDonDatSan() {
           </span>
         </div>
         <div className="qls-stat-card qls-stat-card--active">
-          <span className="qls-stat-label">Đã xác nhận</span>
+          <span className="qls-stat-label">Đã thanh toán</span>
           <span className="qls-stat-value qls-stat-value--active">
-            {thongKe.daXacNhan}
+            {thongKe.daThanhToan}
           </span>
         </div>
         <div className="qls-stat-card qls-stat-card--active">
@@ -135,8 +170,8 @@ export default function NhanVienDonDatSan() {
             onChange={(e) => setTrangThaiLoc(e.target.value)}
           >
             <option value="all">Tất cả trạng thái</option>
-            <option value="pending_payment">Chờ thanh toán</option>
-            <option value="confirmed">Đã xác nhận</option>
+            <option value="pending">Chờ thanh toán</option>
+            <option value="confirmed">Đã thanh toán</option>
             <option value="checked_in">Đã check-in</option>
             <option value="cancelled">Đã hủy</option>
           </select>
@@ -150,7 +185,6 @@ export default function NhanVienDonDatSan() {
               <th>Mã đơn</th>
               <th>Ngày</th>
               <th>Khung giờ / Sân</th>
-              <th>Ghi chú</th>
               <th>Tổng tiền</th>
               <th>Trạng thái</th>
               <th className="qls-th-right">Thao tác</th>
@@ -159,7 +193,7 @@ export default function NhanVienDonDatSan() {
           <tbody>
             {danhSachHienThi.length === 0 ? (
               <tr>
-                <td colSpan={7} className="qls-empty">
+                <td colSpan={6} className="qls-empty">
                   Không có đơn đặt sân nào phù hợp bộ lọc.
                 </td>
               </tr>
@@ -175,57 +209,26 @@ export default function NhanVienDonDatSan() {
                         .map((s) => `${s.court_name} (${s.slot})`)
                         .join(", ")}
                     </td>
-                    <td className="qls-cell-desc">{don.note || "—"}</td>
-                    <td>{Number(don.total_price || 0).toLocaleString("vi-VN")} đ</td>
+                    <td>{Number(don.total_amount || 0).toLocaleString("vi-VN")} đ</td>
                     <td>
                       <span className={`qls-badge ${st.cls}`}>{st.text}</span>
                     </td>
                     <td className="qls-cell-actions">
                       <div className="qls-actions">
-                        {don.status === "pending_payment" && (
-                          <button
-                            type="button"
-                            className="qls-btn-toggle qls-btn-toggle--to-active"
-                            onClick={() =>
-                              capNhatTrangThaiDon(
-                                don.code,
-                                "confirmed",
-                                `Đã xác nhận thanh toán cho đơn ${don.code}.`
-                              )
-                            }
-                          >
-                            Xác nhận TT
-                          </button>
-                        )}
-
-                        {(don.status === "confirmed" ||
-                          don.status === "pending_payment") && (
+                        {don.status === "confirmed" && (
                           <button
                             type="button"
                             className="qls-btn-secondary"
-                            onClick={() =>
-                              capNhatTrangThaiDon(
-                                don.code,
-                                "checked_in",
-                                `Đã check-in khách cho đơn ${don.code}.`
-                              )
-                            }
+                            onClick={() => checkIn(don.code)}
                           >
                             Check-in
                           </button>
                         )}
-
-                        {don.status !== "cancelled" && don.status !== "checked_in" && (
+                        {don.status === "pending" && (
                           <button
                             type="button"
                             className="qls-btn-danger"
-                            onClick={() =>
-                              capNhatTrangThaiDon(
-                                don.code,
-                                "cancelled",
-                                `Đã hủy đơn ${don.code}.`
-                              )
-                            }
+                            onClick={() => huyDon(don.code)}
                           >
                             Hủy
                           </button>

@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
 import api, { getErrors } from "../api/client";
-import { docDonKhachHang, luuDonKhachHang } from "./KhachHangDatSan";
+
 import NhanVienDonDatSan from "./NhanVienDonDatSan";
 import "../dashboard.css";
-
+import KhachHangDatSan from "./KhachHangDatSan";
 function SoDoSanNhanVien() {
   const [courts, setCourts] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -32,23 +32,35 @@ function SoDoSanNhanVien() {
   }, []);
 
   async function doiTrangThaiSan(court) {
-    const trangThaiMoi = court.status === "active" ? "maintenance" : "active";
-    setThongBao("");
-    setError("");
-    try {
-      await api.put(`/courts/${court.id}`, { status: trangThaiMoi });
-    } catch {
-      // Vẫn cập nhật giao diện ca trực khi API chưa mở quyền cho staff
-    }
-    setCourts((prev) =>
-      prev.map((c) => (c.id === court.id ? { ...c, status: trangThaiMoi } : c))
-    );
-    setThongBao(
-      `Đã đổi ${court.name} sang trạng thái ${
-        trangThaiMoi === "active" ? "Hoạt động" : "Bảo trì"
-      }.`
-    );
+  const trangThaiMoi = court.status === "active" ? "maintenance" : "active";
+  const cauHoi =
+    trangThaiMoi === "maintenance"
+      ? `Chuyển "${court.name}" sang BẢO TRÌ?`
+      : `Mở lại hoạt động cho "${court.name}"?`;
+  if (!window.confirm(cauHoi)) return;
+
+  setThongBao("");
+  setError("");
+  try {
+    await api.put(`/courts/${court.id}`, {
+      name: court.name,
+      description: court.description || null,
+      image_url: court.image_url || null,
+      status: trangThaiMoi,
+    });
+  } catch (err) {
+    setError(getErrors(err).message);
+    return;
   }
+  setCourts((prev) =>
+    prev.map((c) => (c.id === court.id ? { ...c, status: trangThaiMoi } : c))
+  );
+  setThongBao(
+    `Đã đổi ${court.name} sang trạng thái ${
+      trangThaiMoi === "active" ? "Hoạt động" : "Bảo trì"
+    }.`
+  );
+}
 
   if (loading) {
     return (
@@ -124,8 +136,9 @@ function CheckInNhanh() {
   const [maDon, setMaDon] = useState("");
   const [ketQua, setKetQua] = useState(null);
   const [loi, setLoi] = useState("");
+  const [dangGui, setDangGui] = useState(false);
 
-  function xuLyCheckIn(e) {
+  async function xuLyCheckIn(e) {
     e.preventDefault();
     setLoi("");
     setKetQua(null);
@@ -133,29 +146,31 @@ function CheckInNhanh() {
     const codeCanTim = maDon.trim().toUpperCase();
     if (!codeCanTim) return;
 
-    const tatCa = docDonKhachHang();
-    const timThay = tatCa.find(
-      (d) => String(d.code || "").toUpperCase() === codeCanTim
-    );
+    setDangGui(true);
+    try {
+      const { data: don } = await api.get(`/bookings/${codeCanTim}`);
 
-    if (!timThay) {
-      setLoi(`Không tìm thấy đơn đặt sân có mã "${codeCanTim}".`);
-      return;
+      if (don.status === "cancelled") {
+        setLoi(`Đơn ${codeCanTim} đã bị hủy, không thể check-in.`);
+        return;
+      }
+      if (don.status === "pending") {
+        setLoi(`Đơn ${codeCanTim} chưa thanh toán, không thể check-in.`);
+        return;
+      }
+      if (don.status === "checked_in") {
+        setLoi(`Đơn ${codeCanTim} đã check-in trước đó.`);
+        return;
+      }
+
+      const { data } = await api.post(`/bookings/${codeCanTim}/check-in`);
+      setKetQua(data.booking || data);
+      setMaDon("");
+    } catch (err) {
+      setLoi(getErrors(err).message);
+    } finally {
+      setDangGui(false);
     }
-
-    if (timThay.status === "cancelled") {
-      setLoi(`Đơn ${codeCanTim} đã bị hủy, không thể check-in.`);
-      return;
-    }
-
-    const capNhat = tatCa.map((d) =>
-      String(d.code || "").toUpperCase() === codeCanTim
-        ? { ...d, status: "checked_in", checked_in_at: new Date().toISOString() }
-        : d
-    );
-    luuDonKhachHang(capNhat);
-    setKetQua({ ...timThay, status: "checked_in" });
-    setMaDon("");
   }
 
   return (
@@ -178,11 +193,11 @@ function CheckInNhanh() {
             className="qls-input qlnd-search"
             value={maDon}
             onChange={(e) => setMaDon(e.target.value)}
-            placeholder="Nhập mã đơn (VD: DB-123456)..."
+            placeholder="Nhập mã đơn (VD: DB2612068YTWT)..."
             required
           />
-          <button type="submit" className="qls-btn-primary">
-            Xác nhận check-in
+          <button type="submit" className="qls-btn-primary" disabled={dangGui}>
+            {dangGui ? "Đang kiểm tra..." : "Xác nhận check-in"}
           </button>
         </div>
       </form>
@@ -259,20 +274,19 @@ function ThongBaoCaTruc() {
 }
 
 export default function NhanVienCacTab({ tabName }) {
-  const ten = (tabName || "").toLowerCase();
+  const ten = (tabName || "").normalize("NFC").toLowerCase().trim();
 
-  if (ten.includes("check-in") || ten.includes("checkin") || ten.includes("quét")) {
-    return <CheckInNhanh />;
+  if (ten.startsWith("đặt sân")) {
+    return <KhachHangDatSan nhanVien />;
   }
-  if (ten.includes("sân") || ten.includes("lịch")) {
-    return <SoDoSanNhanVien />;
+  if (ten.includes("thống kê")) {
+    return <NhanVienDonDatSan />;
   }
   if (ten.includes("thông báo")) {
     return <ThongBaoCaTruc />;
   }
-  if (ten.includes("đơn") || ten.includes("đặt") || ten.includes("thanh toán")) {
-    return <NhanVienDonDatSan />;
+  if (ten.includes("sân") || ten.includes("lịch")) {
+    return <SoDoSanNhanVien />;
   }
-
   return <NhanVienDonDatSan />;
 }

@@ -13,8 +13,8 @@ export const AREAS = {
 },
   staff: {
     title: "Nhân viên",
-    menu: ["Check-in / Check-out", 
-      "Đặt sân tại quầy",
+    menu: ["Đặt sân", 
+      "Thống kê sân",
       "Lịch sân hôm nay", 
       "Thông báo",
     ],

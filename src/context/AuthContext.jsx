@@ -7,7 +7,6 @@ export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
 
-  // Mở lại trang: nếu còn token thì hỏi server "tôi là ai"
   useEffect(() => {
     const token = localStorage.getItem("token");
     if (!token) {
@@ -28,7 +27,6 @@ export function AuthProvider({ children }) {
     return data.user;
   }
 
-  // Nếu backend bắt xác thực email trước thì có thể không trả token
   async function register(form) {
     const { data } = await api.post("/register", form);
     if (data.token) {
@@ -37,6 +35,18 @@ export function AuthProvider({ children }) {
       return data.user;
     }
     return null;
+  }
+
+  function loginWithGoogle(payload) {
+    const token = payload?.token ?? payload?.access_token;
+    const loggedInUser = payload?.user ?? payload?.data?.user ?? payload;
+    if (token) {
+      localStorage.setItem("token", token);
+    }
+    if (loggedInUser) {
+      setUser(loggedInUser);
+    }
+    return loggedInUser;
   }
 
   async function logout() {
@@ -50,7 +60,9 @@ export function AuthProvider({ children }) {
   }
 
   return (
-    <AuthContext.Provider value={{ user, loading, login, register, logout }}>
+    <AuthContext.Provider
+      value={{ user, loading, login, register, loginWithGoogle, logout, setUser }}
+    >
       {children}
     </AuthContext.Provider>
   );
@@ -58,7 +70,6 @@ export function AuthProvider({ children }) {
 
 export const useAuth = () => useContext(AuthContext);
 
-// Mỗi vai trò vào trang nào sau khi đăng nhập
 export function homeByRole(role) {
   switch (role) {
     case "admin":

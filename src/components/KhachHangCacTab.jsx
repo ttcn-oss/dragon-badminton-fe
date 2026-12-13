@@ -5,19 +5,119 @@ import "../dashboard.css";
 
 const dinhDangTien = (n) => `${Number(n || 0).toLocaleString("vi-VN")} đ`;
 
+const TEN_THU = {
+  0: "Chủ nhật",
+  1: "Thứ 2",
+  2: "Thứ 3",
+  3: "Thứ 4",
+  4: "Thứ 5",
+  5: "Thứ 6",
+  6: "Thứ 7",
+};
+
+function layHomNayIso() {
+  const d = new Date();
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  return `${d.getFullYear()}-${mm}-${dd}`;
+}
+
+function chuanHoaSdtVn(raw) {
+  let digits = String(raw || "").replace(/[\s.-]/g, "").trim();
+  if (digits.startsWith("+84")) digits = "0" + digits.slice(3);
+  else if (digits.startsWith("84") && digits.length === 11) digits = "0" + digits.slice(2);
+  return digits;
+}
+
+function kiemTraSdtVn(raw) {
+  const s = chuanHoaSdtVn(raw);
+  if (!/^0(3|5|7|8|9)\d{8}$/.test(s)) return false;
+  if (/^0\d(\d)\1{7}$/.test(s)) return false;
+  return true;
+}
+
 function ThanhToanQR({ onChuyenTab }) {
   const [don, setDon] = useState(null);
+  const [seriesDon, setSeriesDon] = useState(null);
   const [loading, setLoading] = useState(true);
   const [now, setNow] = useState(() => Date.now());
-  const [thongBao, setThongBao] = useState(null); // { type, text }
+  const [thongBao, setThongBao] = useState(null);
 
-  // Lấy đơn chờ thanh toán mới nhất
   useEffect(() => {
-    api
-      .get("/bookings", { params: { status: "pending" } })
-      .then((res) => setDon(res.data[0] || null))
-      .catch((err) => setThongBao({ type: "error", text: getErrors(err).message }))
-      .finally(() => setLoading(false));
+    let huy = false;
+    setLoading(true);
+
+    async function taiDonChoThanhToan() {
+      try {
+        const resBookings = await api.get("/bookings", { params: { status: "pending" } });
+        const listBookings = Array.isArray(resBookings.data) ? resBookings.data : [];
+        if (listBookings.length > 0) {
+          if (!huy) {
+            setDon(listBookings[0]);
+            setSeriesDon(null);
+            setLoading(false);
+          }
+          return;
+        }
+
+        const resSeries = await api.get("/booking-series");
+        const listSeries = Array.isArray(resSeries.data) ? resSeries.data : [];
+        const awaitingSeries =
+          listSeries.find(
+            (s) =>
+              (s.status === "awaiting_payment" || s.status === "pending") &&
+              s.booking_code
+          ) || null;
+
+        if (!awaitingSeries) {
+          if (!huy) {
+            setDon(null);
+            setSeriesDon(null);
+            setLoading(false);
+          }
+          return;
+        }
+
+        try {
+          const { data: chiTietDon } = await api.get(
+            `/bookings/${awaitingSeries.booking_code}`
+          );
+          if (!huy) {
+            setDon(chiTietDon);
+            setSeriesDon(awaitingSeries);
+            setLoading(false);
+          }
+        } catch {
+          if (!huy) {
+            setDon({
+              code: awaitingSeries.booking_code,
+              total_amount: awaitingSeries.total_amount,
+              hold_expires_at: awaitingSeries.hold_expires_at,
+              date: awaitingSeries.start_date,
+              slots: [
+                {
+                  court_name: awaitingSeries.court_name,
+                  slot: `${awaitingSeries.start_time}-${awaitingSeries.end_time}`,
+                },
+              ],
+              payment: awaitingSeries.payment || { qr_url: awaitingSeries.qr_url },
+            });
+            setSeriesDon(awaitingSeries);
+            setLoading(false);
+          }
+        }
+      } catch (err) {
+        if (!huy) {
+          setThongBao({ type: "error", text: getErrors(err).message });
+          setLoading(false);
+        }
+      }
+    }
+
+    taiDonChoThanhToan();
+    return () => {
+      huy = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -25,19 +125,28 @@ function ThanhToanQR({ onChuyenTab }) {
     return () => clearInterval(timer);
   }, []);
 
-  // 3 giây hỏi server 1 lần: khi SePay báo tiền vào, webhook đổi đơn sang confirmed
-  const code = don?.code;
+  const code = don?.code || seriesDon?.booking_code;
   useEffect(() => {
     if (!code) return;
     const timer = setInterval(async () => {
       try {
         const { data } = await api.get(`/bookings/${code}`);
         if (data.status === "confirmed") {
-          setThongBao({ type: "success", text: `Đã nhận thanh toán đơn ${data.code}. Lịch sân đã được xác nhận!` });
+          setThongBao({
+            type: "success",
+            text: `Đã nhận thanh toán đơn ${data.code}. Lịch sân đã được xác nhận!`,
+          });
           setDon(null);
+          setSeriesDon(null);
+          window.dispatchEvent(new Event("dragon_bookings_updated"));
         } else if (data.status === "cancelled") {
-          setThongBao({ type: "error", text: `Đơn ${data.code} đã bị hủy (${data.cancel_reason || "hết thời gian giữ chỗ"}).` });
+          setThongBao({
+            type: "error",
+            text: `Đơn ${data.code} đã bị hủy (${data.cancel_reason || "hết thời gian giữ chỗ"}).`,
+          });
           setDon(null);
+          setSeriesDon(null);
+          window.dispatchEvent(new Event("dragon_bookings_updated"));
         }
       } catch {
         // lỗi mạng tạm thời: thử lại lần sau
@@ -47,10 +156,17 @@ function ThanhToanQR({ onChuyenTab }) {
   }, [code]);
 
   async function huyDon() {
+    if (!code || !window.confirm(`Bạn chắc chắn muốn hủy giữ chỗ đơn ${code}?`)) return;
     try {
-      await api.post(`/bookings/${code}/cancel`);
+      if (seriesDon?.id) {
+        await api.post(`/booking-series/${seriesDon.id}/cancel`);
+      } else {
+        await api.post(`/bookings/${code}/cancel`);
+      }
       setThongBao({ type: "error", text: `Đã hủy đơn ${code}.` });
       setDon(null);
+      setSeriesDon(null);
+      window.dispatchEvent(new Event("dragon_bookings_updated"));
     } catch (err) {
       setThongBao({ type: "error", text: getErrors(err).message });
     }
@@ -61,28 +177,53 @@ function ThanhToanQR({ onChuyenTab }) {
     : 0;
   const phut = String(Math.floor(conLaiGiay / 60)).padStart(2, "0");
   const giay = String(conLaiGiay % 60).padStart(2, "0");
-  const pay = don?.payment;
+  const pay = don?.payment || seriesDon?.payment || { qr_url: seriesDon?.qr_url };
+  const soTien = don?.total_amount ?? seriesDon?.total_amount ?? 0;
+  const ngayChoi =
+    don?.date || (seriesDon ? `${seriesDon.start_date} (${seriesDon.weeks} tuần)` : "—");
+  const khungGioText =
+    Array.isArray(don?.slots) && don.slots.length > 0
+      ? don.slots.map((s) => `${s.court_name} (${s.slot})`).join(", ")
+      : seriesDon
+      ? `${seriesDon.court_name} (${seriesDon.start_time}-${seriesDon.end_time})`
+      : "—";
 
   if (loading) {
-    return <div className="qls-table-box"><p className="qls-loading">Đang tải đơn chờ thanh toán...</p></div>;
+    return (
+      <div className="qls-table-box">
+        <p className="qls-loading">Đang tải đơn chờ thanh toán...</p>
+      </div>
+    );
   }
 
   return (
     <div className="qls-wrap">
       {thongBao && (
-        <div className={`qls-alert ${thongBao.type === "success" ? "qls-alert--success" : "qls-alert--error"}`}>
+        <div
+          className={`qls-alert ${
+            thongBao.type === "success" ? "qls-alert--success" : "qls-alert--error"
+          }`}
+        >
           {thongBao.text}
         </div>
       )}
 
-      {!don ? (
+      {!code ? (
         <div className="qls-form">
           <p className="kh-muted">Hiện không có đơn đặt sân nào đang chờ thanh toán.</p>
           <div className="qls-form__actions">
-            <button type="button" className="qls-btn-primary" onClick={() => onChuyenTab?.("Lịch sân trống")}>
+            <button
+              type="button"
+              className="qls-btn-primary"
+              onClick={() => onChuyenTab?.("Lịch sân trống")}
+            >
               Chọn lịch sân trống
             </button>
-            <button type="button" className="qls-btn-secondary" onClick={() => onChuyenTab?.("Đơn của tôi")}>
+            <button
+              type="button"
+              className="qls-btn-secondary"
+              onClick={() => onChuyenTab?.("Đơn của tôi")}
+            >
               Xem đơn của tôi
             </button>
           </div>
@@ -93,42 +234,70 @@ function ThanhToanQR({ onChuyenTab }) {
             <h2 className="qls-form__title">Quét mã QR bằng app ngân hàng</h2>
             <div className="kh-qr-box">
               {pay?.qr_url ? (
-                <img className="kh-qr-img" src={pay.qr_url} alt={`QR thanh toán ${don.code}`} />
+                <img className="kh-qr-img" src={pay.qr_url} alt={`QR thanh toán ${code}`} />
               ) : (
                 <div className="kh-qr-placeholder">
                   <span>Chưa cấu hình SePay</span>
-                  <strong>{don.code}</strong>
+                  <strong>{code}</strong>
                 </div>
               )}
             </div>
             <p className="kh-countdown">
               {conLaiGiay > 0 ? (
-                <>Thời gian giữ chỗ còn lại: <b>{phut}:{giay}</b></>
+                <>
+                  Thời gian giữ chỗ còn lại: <b>{phut}:{giay}</b>
+                </>
               ) : (
-                <b>Đã hết thời gian giữ chỗ, đang kiểm tra lại...</b>
+                <b>Đang chờ thanh toán chuyển khoản...</b>
               )}
             </p>
-            <p className="kh-muted kh-qr-waiting">⏳ Đang chờ thanh toán — trang sẽ tự cập nhật khi nhận được tiền.</p>
+            <p className="kh-muted kh-qr-waiting">
+              ⏳ Đang chờ thanh toán — trang sẽ tự cập nhật khi nhận được tiền.
+            </p>
           </div>
 
           <div className="qls-form">
             <h2 className="qls-form__title">Thông tin chuyển khoản</h2>
             <ul className="tqa-notice-list">
-              <li><span>Ngân hàng: </span><b>{pay?.bank}</b></li>
-              <li><span>Số tài khoản: </span><b>{pay?.account}</b></li>
-              {pay?.account_name && <li><span>Chủ tài khoản: </span><b>{pay.account_name}</b></li>}
-              <li><span>Số tiền: </span><b>{dinhDangTien(don.total_amount)}</b></li>
-              <li><span>Nội dung CK: </span><b>{don.code}</b></li>
-              <li><span>Ngày chơi: </span><b>{don.date}</b></li>
+              <li>
+                <span>Ngân hàng: </span>
+                <b>{pay?.bank}</b>
+              </li>
+              <li>
+                <span>Số tài khoản: </span>
+                <b>{pay?.account}</b>
+              </li>
+              {pay?.account_name && (
+                <li>
+                  <span>Chủ tài khoản: </span>
+                  <b>{pay.account_name}</b>
+                </li>
+              )}
+              <li>
+                <span>Số tiền: </span>
+                <b>{dinhDangTien(soTien)}</b>
+              </li>
+              <li>
+                <span>Nội dung CK: </span>
+                <b>{code}</b>
+              </li>
+              <li>
+                <span>Ngày chơi: </span>
+                <b>{ngayChoi}</b>
+              </li>
               <li>
                 <span>Khung giờ: </span>
-                <b>{don.slots.map((s) => `${s.court_name} (${s.slot})`).join(", ")}</b>
+                <b>{khungGioText}</b>
               </li>
             </ul>
             <p className="kh-muted">Chuyển đúng số tiền và nội dung để hệ thống tự xác nhận.</p>
 
             <div className="qls-form__actions">
-              <button type="button" className="qls-btn-secondary" onClick={() => onChuyenTab?.("Đơn của tôi")}>
+              <button
+                type="button"
+                className="qls-btn-secondary"
+                onClick={() => onChuyenTab?.("Đơn của tôi")}
+              >
                 Xem đơn của tôi
               </button>
               <button type="button" className="qls-btn-sm qls-btn-delete" onClick={huyDon}>
@@ -157,16 +326,26 @@ function DonCuaToi({ onChuyenTab }) {
       .finally(() => setLoading(false));
   }
 
-  useEffect(taiLai, []);
+  useEffect(() => {
+    taiLai();
+    const onChanged = () => taiLai();
+    window.addEventListener("dragon_bookings_updated", onChanged);
+    return () => window.removeEventListener("dragon_bookings_updated", onChanged);
+  }, []);
 
   const danhSachLoc = useMemo(() => {
     if (locTrangThai === "all") return donList;
+    if (locTrangThai === "confirmed") {
+      return donList.filter((d) => d.status === "confirmed" || d.status === "checked_in");
+    }
     return donList.filter((d) => d.status === locTrangThai);
   }, [donList, locTrangThai]);
 
   async function huyDon(code) {
+    if (!window.confirm(`Hủy đơn đặt sân ${code}?`)) return;
     try {
       await api.post(`/bookings/${code}/cancel`);
+      window.dispatchEvent(new Event("dragon_bookings_updated"));
       taiLai();
     } catch (err) {
       setLoi(getErrors(err).message);
@@ -174,6 +353,7 @@ function DonCuaToi({ onChuyenTab }) {
   }
 
   function nhanTrangThai(status) {
+    if (status === "checked_in") return { text: "Đã check-in", cls: "qls-badge--active" };
     if (status === "confirmed") return { text: "Đã thanh toán", cls: "qls-badge--active" };
     if (status === "cancelled") return { text: "Đã hủy", cls: "qls-badge--maintenance" };
     return { text: "Chờ thanh toán", cls: "kh-badge--pending" };
@@ -216,9 +396,17 @@ function DonCuaToi({ onChuyenTab }) {
           </thead>
           <tbody>
             {loading ? (
-              <tr><td colSpan={6} className="qls-empty">Đang tải...</td></tr>
+              <tr>
+                <td colSpan={6} className="qls-empty">
+                  Đang tải...
+                </td>
+              </tr>
             ) : danhSachLoc.length === 0 ? (
-              <tr><td colSpan={6} className="qls-empty">Chưa có đơn đặt sân nào.</td></tr>
+              <tr>
+                <td colSpan={6} className="qls-empty">
+                  Chưa có đơn đặt sân nào.
+                </td>
+              </tr>
             ) : (
               danhSachLoc.map((don) => {
                 const st = nhanTrangThai(don.status);
@@ -227,7 +415,7 @@ function DonCuaToi({ onChuyenTab }) {
                     <td className="qls-cell-name">{don.code}</td>
                     <td>{don.date}</td>
                     <td className="qls-cell-desc">
-                      {don.slots.map((s) => `${s.court_name} (${s.slot})`).join(", ")}
+                      {(don.slots || []).map((s) => `${s.court_name} (${s.slot})`).join(", ")}
                     </td>
                     <td>{dinhDangTien(don.total_amount)}</td>
                     <td>
@@ -236,10 +424,18 @@ function DonCuaToi({ onChuyenTab }) {
                     <td>
                       {don.status === "pending" && (
                         <div className="qls-actions">
-                          <button type="button" className="qls-btn-sm qls-btn-toggle" onClick={() => onChuyenTab?.("Thanh toán QR")}>
+                          <button
+                            type="button"
+                            className="qls-btn-sm qls-btn-toggle"
+                            onClick={() => onChuyenTab?.("Thanh toán QR")}
+                          >
                             Thanh toán
                           </button>
-                          <button type="button" className="qls-btn-sm qls-btn-delete" onClick={() => huyDon(don.code)}>
+                          <button
+                            type="button"
+                            className="qls-btn-sm qls-btn-delete"
+                            onClick={() => huyDon(don.code)}
+                          >
                             Hủy
                           </button>
                         </div>
@@ -256,40 +452,125 @@ function DonCuaToi({ onChuyenTab }) {
   );
 }
 
-function DatCoDinh() {
-  const [sanTen, setSanTen] = useState("Sân 1");
+function DatCoDinh({ onChuyenTab }) {
+  const [courts, setCourts] = useState([]);
+  const [courtId, setCourtId] = useState("");
+  const [startDate, setStartDate] = useState(layHomNayIso);
   const [gioBatDau, setGioBatDau] = useState("18:00");
   const [gioKetThuc, setGioKetThuc] = useState("20:00");
   const [soTuan, setSoTuan] = useState(4);
-  const [thuChon, setThuChon] = useState(["Thứ 3", "Thứ 5"]);
+  const [thuChon, setThuChon] = useState([2, 4]);
   const [dsCoDinh, setDsCoDinh] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [dangGui, setDangGui] = useState(false);
   const [thongBao, setThongBao] = useState("");
+  const [loi, setLoi] = useState("");
 
-  const cacThu = ["Thứ 2", "Thứ 3", "Thứ 4", "Thứ 5", "Thứ 6", "Thứ 7", "Chủ nhật"];
+  const cacThu = [1, 2, 3, 4, 5, 6, 0];
 
-  function batThu(thu) {
+  async function taiDanhSach() {
+    setLoi("");
+    try {
+      const [resSan, resSeries] = await Promise.all([
+        api.get("/courts"),
+        api.get("/booking-series"),
+      ]);
+      const sanList = Array.isArray(resSan.data) ? resSan.data : resSan.data?.data || [];
+      setCourts(sanList);
+      if (sanList.length > 0) {
+        setCourtId((prev) => prev || String(sanList[0].id));
+      }
+      setDsCoDinh(Array.isArray(resSeries.data) ? resSeries.data : []);
+    } catch (err) {
+      setLoi(getErrors(err).message);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    taiDanhSach();
+    const onChanged = () => taiDanhSach();
+    window.addEventListener("dragon_bookings_updated", onChanged);
+    return () => window.removeEventListener("dragon_bookings_updated", onChanged);
+  }, []);
+
+  function batThu(val) {
     setThuChon((prev) =>
-      prev.includes(thu) ? prev.filter((x) => x !== thu) : [...prev, thu]
+      prev.includes(val) ? prev.filter((x) => x !== val) : [...prev, val]
     );
   }
 
-  function guiDangKy(e) {
+  async function guiDangKy(e) {
     e.preventDefault();
-    if (thuChon.length === 0) return;
-    const banGhi = {
-      id: Date.now(),
-      san: sanTen,
-      thu: thuChon.join(", "),
-      gio: `${gioBatDau} - ${gioKetThuc}`,
-      soTuan,
-      trangThai: "Chờ duyệt lịch cố định",
-    };
-    setDsCoDinh((prev) => [banGhi, ...prev]);
-    setThongBao("Đã gửi yêu cầu đặt lịch cố định thành công!");
+    setThongBao("");
+    setLoi("");
+
+    if (!courtId) {
+      setLoi("Vui lòng chọn sân.");
+      return;
+    }
+    if (thuChon.length === 0) {
+      setLoi("Vui lòng chọn ít nhất 1 thứ trong tuần.");
+      return;
+    }
+
+    setDangGui(true);
+    try {
+      await api.post("/booking-series", {
+        court_id: Number(courtId),
+        start_date: startDate,
+        weeks: Number(soTuan),
+        weekdays: thuChon,
+        start_time: gioBatDau,
+        end_time: gioKetThuc,
+      });
+      window.dispatchEvent(new Event("dragon_bookings_updated"));
+      onChuyenTab?.("Thanh toán QR");
+    } catch (err) {
+      setLoi(getErrors(err).message);
+    } finally {
+      setDangGui(false);
+    }
+  }
+
+  async function huyLichCoDinh(id) {
+    if (!window.confirm("Bạn chắc chắn muốn hủy yêu cầu lịch cố định này?")) return;
+    setLoi("");
+    setThongBao("");
+    try {
+      await api.post(`/booking-series/${id}/cancel`);
+      setThongBao("Đã hủy lịch cố định và giải phóng các khung giờ liên quan.");
+      window.dispatchEvent(new Event("dragon_bookings_updated"));
+      await taiDanhSach();
+    } catch (err) {
+      setLoi(getErrors(err).message);
+    }
+  }
+
+  function nhanTrangThai(status) {
+    if (status === "confirmed") {
+      return { text: "Đã thanh toán / Hiệu lực", cls: "qls-badge--active" };
+    }
+    if (status === "awaiting_payment") {
+      return { text: "Đã duyệt — Chờ thanh toán", cls: "kh-badge--pending" };
+    }
+    if (status === "cancelled") {
+      return { text: "Đã hủy", cls: "qls-badge--maintenance" };
+    }
+    return { text: "Chờ duyệt", cls: "kh-badge--pending" };
+  }
+
+  function dinhDangThu(item) {
+    if (Array.isArray(item.weekdays) && item.weekdays.length > 0) {
+      return item.weekdays.map((w) => TEN_THU[w] ?? `Thứ ${w}`).join(", ");
+    }
+    return TEN_THU[item.weekday] ?? `Thứ ${item.weekday}`;
   }
 
   return (
     <div className="qls-wrap">
+      {loi && <div className="qls-alert qls-alert--error">{loi}</div>}
       {thongBao && <div className="qls-alert qls-alert--success">{thongBao}</div>}
 
       <form className="qls-form" onSubmit={guiDangKy}>
@@ -300,15 +581,47 @@ function DatCoDinh() {
         <div className="kh-form-row">
           <label>
             <span>Sân mong muốn</span>
-            <input value={sanTen} onChange={(e) => setSanTen(e.target.value)} required />
+            <select
+              value={courtId}
+              onChange={(e) => setCourtId(e.target.value)}
+              disabled={courts.length === 0}
+            >
+              {courts.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name} {c.status !== "active" ? "(Bảo trì)" : ""}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            <span>Ngày bắt đầu</span>
+            <input
+              type="date"
+              value={startDate}
+              min={layHomNayIso()}
+              onChange={(e) => setStartDate(e.target.value)}
+              required
+            />
           </label>
           <label>
             <span>Giờ bắt đầu</span>
-            <input type="time" value={gioBatDau} onChange={(e) => setGioBatDau(e.target.value)} />
+            <input
+              type="time"
+              step={1800}
+              value={gioBatDau}
+              onChange={(e) => setGioBatDau(e.target.value)}
+              required
+            />
           </label>
           <label>
             <span>Giờ kết thúc</span>
-            <input type="time" value={gioKetThuc} onChange={(e) => setGioKetThuc(e.target.value)} />
+            <input
+              type="time"
+              step={1800}
+              value={gioKetThuc}
+              onChange={(e) => setGioKetThuc(e.target.value)}
+              required
+            />
           </label>
           <label>
             <span>Số tuần áp dụng</span>
@@ -318,57 +631,111 @@ function DatCoDinh() {
               max={24}
               value={soTuan}
               onChange={(e) => setSoTuan(Number(e.target.value))}
+              required
             />
           </label>
         </div>
 
         <div className="kh-days-group">
-          {cacThu.map((thu) => {
-            const active = thuChon.includes(thu);
+          {cacThu.map((val) => {
+            const active = thuChon.includes(val);
             return (
               <button
-                key={thu}
+                key={val}
                 type="button"
                 className={active ? "qls-btn-primary" : "qls-btn-secondary"}
-                onClick={() => batThu(thu)}
+                onClick={() => batThu(val)}
               >
-                {thu}
+                {TEN_THU[val]}
               </button>
             );
           })}
         </div>
 
         <div className="qls-form__actions">
-          <button type="submit" className="qls-btn-primary">Gửi đăng ký cố định</button>
+          <button type="submit" className="qls-btn-primary" disabled={dangGui}>
+            {dangGui ? "Đang gửi..." : "Gửi đăng ký cố định"}
+          </button>
+          <button type="button" className="qls-btn-secondary" onClick={taiDanhSach}>
+            Tải lại trạng thái
+          </button>
         </div>
       </form>
 
-      {dsCoDinh.length > 0 && (
-        <div className="qls-table-box">
-          <table className="qls-table">
-            <thead>
+      <div className="qls-table-box">
+        <table className="qls-table">
+          <thead>
+            <tr>
+              <th>Mã đơn</th>
+              <th>Sân</th>
+              <th>Các thứ</th>
+              <th>Từ ngày</th>
+              <th>Khung giờ</th>
+              <th>Số tuần</th>
+              <th>Tổng tiền</th>
+              <th>Trạng thái</th>
+              <th>Thao tác</th>
+            </tr>
+          </thead>
+          <tbody>
+            {loading ? (
               <tr>
-                <th>Sân</th>
-                <th>Các thứ</th>
-                <th>Khung giờ</th>
-                <th>Số tuần</th>
-                <th>Trạng thái</th>
+                <td colSpan={9} className="qls-empty">
+                  Đang tải danh sách lịch cố định...
+                </td>
               </tr>
-            </thead>
-            <tbody>
-              {dsCoDinh.map((item) => (
-                <tr key={item.id}>
-                  <td className="qls-cell-name">{item.san}</td>
-                  <td>{item.thu}</td>
-                  <td>{item.gio}</td>
-                  <td>{item.soTuan} tuần</td>
-                  <td><span className="qls-badge kh-badge--pending">{item.trangThai}</span></td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
+            ) : dsCoDinh.length === 0 ? (
+              <tr>
+                <td colSpan={9} className="qls-empty">
+                  Bạn chưa có yêu cầu đặt lịch cố định nào.
+                </td>
+              </tr>
+            ) : (
+              dsCoDinh.map((item) => {
+                const st = nhanTrangThai(item.status);
+                return (
+                  <tr key={item.id}>
+                    <td className="qls-cell-name">{item.booking_code || "—"}</td>
+                    <td>{item.court_name}</td>
+                    <td>{dinhDangThu(item)}</td>
+                    <td>{item.start_date}</td>
+                    <td>
+                      {item.start_time} - {item.end_time}
+                    </td>
+                    <td>{item.weeks} tuần</td>
+                    <td>{dinhDangTien(item.total_amount)}</td>
+                    <td>
+                      <span className={`qls-badge ${st.cls}`}>{st.text}</span>
+                    </td>
+                    <td>
+                      <div className="qls-actions">
+                        {item.status === "awaiting_payment" && item.booking_code && (
+                          <button
+                            type="button"
+                            className="qls-btn-sm qls-btn-toggle"
+                            onClick={() => onChuyenTab?.("Thanh toán QR")}
+                          >
+                            Thanh toán
+                          </button>
+                        )}
+                        {item.status !== "cancelled" && (
+                          <button
+                            type="button"
+                            className="qls-btn-sm qls-btn-delete"
+                            onClick={() => huyLichCoDinh(item.id)}
+                          >
+                            Hủy
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })
+            )}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }
@@ -407,7 +774,9 @@ function DanhGiaSan() {
             <span>Mức đánh giá (1 - 5 sao)</span>
             <select value={soSao} onChange={(e) => setSoSao(Number(e.target.value))}>
               {[5, 4, 3, 2, 1].map((n) => (
-                <option key={n} value={n}>{n} sao</option>
+                <option key={n} value={n}>
+                  {n} sao
+                </option>
               ))}
             </select>
           </label>
@@ -424,7 +793,9 @@ function DanhGiaSan() {
         </label>
 
         <div className="qls-form__actions">
-          <button type="submit" className="qls-btn-primary">Gửi đánh giá</button>
+          <button type="submit" className="qls-btn-primary">
+            Gửi đánh giá
+          </button>
         </div>
       </form>
 
@@ -453,27 +824,107 @@ function DanhGiaSan() {
 }
 
 function HoSoKhachHang() {
-  const { user } = useAuth();
+  const { user, setUser } = useAuth();
   const [hoTen, setHoTen] = useState(user?.name || "");
-  const [email] = useState(user?.email || "");
+  const [email, setEmail] = useState(user?.email || "");
   const [sdt, setSdt] = useState(user?.phone || "");
   const [thongBao, setThongBao] = useState("");
   const [loi, setLoi] = useState("");
+  const [dangLuuHoSo, setDangLuuHoSo] = useState(false);
+
+  const [matKhauHienTai, setMatKhauHienTai] = useState("");
+  const [matKhauMoi, setMatKhauMoi] = useState("");
+  const [xacNhanMatKhau, setXacNhanMatKhau] = useState("");
+  const [thongBaoMk, setThongBaoMk] = useState("");
+  const [loiMk, setLoiMk] = useState("");
+  const [dangDoiMk, setDangDoiMk] = useState(false);
 
   useEffect(() => {
     setHoTen(user?.name || "");
+    setEmail(user?.email || "");
     setSdt(user?.phone || "");
+    api
+      .get("/me")
+      .then((res) => {
+        const u = res.data?.user ?? res.data;
+        if (u?.name !== undefined) setHoTen(u.name || "");
+        if (u?.email !== undefined) setEmail(u.email || "");
+        if (u?.phone !== undefined) setSdt(u.phone || "");
+      })
+      .catch(() => {});
   }, [user]);
 
   async function luuHoSo(e) {
     e.preventDefault();
     setThongBao("");
     setLoi("");
+
+    const tenSach = hoTen.trim();
+    if (tenSach.length < 2) {
+      setLoi("Họ và tên phải có ít nhất 2 ký tự.");
+      return;
+    }
+
+    const sdtSach = chuanHoaSdtVn(sdt);
+    if (sdtSach && !kiemTraSdtVn(sdtSach)) {
+      setLoi("Số điện thoại không hợp lệ (phải đủ 10 số, đầu 03, 05, 07, 08 hoặc 09).");
+      return;
+    }
+
+    setDangLuuHoSo(true);
     try {
-      await api.put("/me", { name: hoTen, phone: sdt });
+      const res = await api.put("/me", { name: tenSach, phone: sdtSach || null });
+      const updatedUser = res.data?.user ?? res.data;
+      if (updatedUser?.name !== undefined) setHoTen(updatedUser.name || "");
+      if (updatedUser?.phone !== undefined) setSdt(updatedUser.phone || "");
+      if (typeof setUser === "function" && updatedUser && typeof updatedUser === "object") {
+        setUser((prev) => ({ ...(prev || {}), ...updatedUser }));
+      }
       setThongBao("Đã cập nhật thông tin hồ sơ.");
     } catch (err) {
       setLoi(getErrors(err).message);
+    } finally {
+      setDangLuuHoSo(false);
+    }
+  }
+
+  async function doiMatKhau(e) {
+    e.preventDefault();
+    setThongBaoMk("");
+    setLoiMk("");
+
+    if (!matKhauHienTai) {
+      setLoiMk("Vui lòng nhập mật khẩu hiện tại.");
+      return;
+    }
+    if (matKhauMoi.length < 8) {
+      setLoiMk("Mật khẩu mới phải có ít nhất 8 ký tự.");
+      return;
+    }
+    if (matKhauMoi !== xacNhanMatKhau) {
+      setLoiMk("Mật khẩu mới và xác nhận mật khẩu không khớp.");
+      return;
+    }
+    if (matKhauMoi === matKhauHienTai) {
+      setLoiMk("Mật khẩu mới phải khác mật khẩu hiện tại.");
+      return;
+    }
+
+    setDangDoiMk(true);
+    try {
+      await api.put("/me/password", {
+        current_password: matKhauHienTai,
+        password: matKhauMoi,
+        password_confirmation: xacNhanMatKhau,
+      });
+      setMatKhauHienTai("");
+      setMatKhauMoi("");
+      setXacNhanMatKhau("");
+      setThongBaoMk("Đã đổi mật khẩu thành công.");
+    } catch (err) {
+      setLoiMk(getErrors(err).message);
+    } finally {
+      setDangDoiMk(false);
     }
   }
 
@@ -490,7 +941,12 @@ function HoSoKhachHang() {
         <div className="kh-form-row">
           <label>
             <span>Họ và tên</span>
-            <input value={hoTen} onChange={(e) => setHoTen(e.target.value)} required />
+            <input
+              value={hoTen}
+              onChange={(e) => setHoTen(e.target.value)}
+              disabled={dangLuuHoSo}
+              required
+            />
           </label>
           <label>
             <span>Email</span>
@@ -498,12 +954,74 @@ function HoSoKhachHang() {
           </label>
           <label>
             <span>Số điện thoại</span>
-            <input value={sdt} onChange={(e) => setSdt(e.target.value)} placeholder="09xxxxxxxx" />
+            <input
+              value={sdt}
+              onChange={(e) => setSdt(e.target.value)}
+              placeholder="09xxxxxxxx"
+              maxLength={12}
+              disabled={dangLuuHoSo}
+            />
           </label>
         </div>
 
         <div className="qls-form__actions">
-          <button type="submit" className="qls-btn-primary">Lưu thay đổi</button>
+          <button type="submit" className="qls-btn-primary" disabled={dangLuuHoSo}>
+            {dangLuuHoSo ? "Đang lưu..." : "Lưu thay đổi"}
+          </button>
+        </div>
+      </form>
+
+      {thongBaoMk && <div className="qls-alert qls-alert--success">{thongBaoMk}</div>}
+      {loiMk && <div className="qls-alert qls-alert--error">{loiMk}</div>}
+
+      <form className="qls-form" onSubmit={doiMatKhau}>
+        <div className="qls-form__head">
+          <h2 className="qls-form__title">Đổi mật khẩu</h2>
+        </div>
+
+        <div className="kh-form-row">
+          <label>
+            <span>Mật khẩu hiện tại</span>
+            <input
+              type="password"
+              value={matKhauHienTai}
+              onChange={(e) => setMatKhauHienTai(e.target.value)}
+              placeholder="Nhập mật khẩu hiện tại"
+              autoComplete="current-password"
+              disabled={dangDoiMk}
+              required
+            />
+          </label>
+          <label>
+            <span>Mật khẩu mới</span>
+            <input
+              type="password"
+              value={matKhauMoi}
+              onChange={(e) => setMatKhauMoi(e.target.value)}
+              placeholder="Tối thiểu 8 ký tự"
+              autoComplete="new-password"
+              disabled={dangDoiMk}
+              required
+            />
+          </label>
+          <label>
+            <span>Nhập lại mật khẩu mới</span>
+            <input
+              type="password"
+              value={xacNhanMatKhau}
+              onChange={(e) => setXacNhanMatKhau(e.target.value)}
+              placeholder="Nhập lại mật khẩu mới"
+              autoComplete="new-password"
+              disabled={dangDoiMk}
+              required
+            />
+          </label>
+        </div>
+
+        <div className="qls-form__actions">
+          <button type="submit" className="qls-btn-primary" disabled={dangDoiMk}>
+            {dangDoiMk ? "Đang cập nhật..." : "Đổi mật khẩu"}
+          </button>
         </div>
       </form>
     </div>
@@ -550,7 +1068,11 @@ function ThongBaoKhachHang() {
                 <td className="qls-cell-name">{tb.tieuDe}</td>
                 <td className="qls-cell-desc">{tb.noiDung}</td>
                 <td>
-                  <span className={`qls-badge ${tb.daDoc ? "qls-badge--active" : "kh-badge--pending"}`}>
+                  <span
+                    className={`qls-badge ${
+                      tb.daDoc ? "qls-badge--active" : "kh-badge--pending"
+                    }`}
+                  >
                     {tb.daDoc ? "Đã đọc" : "Mới"}
                   </span>
                 </td>
@@ -581,7 +1103,7 @@ export default function KhachHangCacTab({ tabName, onChuyenTab }) {
     case "Đơn của tôi":
       return <DonCuaToi onChuyenTab={onChuyenTab} />;
     case "Đặt cố định":
-      return <DatCoDinh />;
+      return <DatCoDinh onChuyenTab={onChuyenTab} />;
     case "Đánh giá":
       return <DanhGiaSan />;
     case "Hồ sơ":

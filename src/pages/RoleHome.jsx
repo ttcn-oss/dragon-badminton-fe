@@ -7,6 +7,7 @@ import KhachHangCacTab from "../components/KhachHangCacTab";
 import QuanLyNguoiDung from "../components/QuanLyNguoiDung";
 import QuanLySan from "../components/QuanLySan";
 import TongQuanAdmin from "../components/TongQuanAdmin";
+import AdminCacTab from "../components/AdminCacTab";
 import NhanVienDonDatSan from "../components/NhanVienDonDatSan";
 import NhanVienCacTab from "../components/NhanVienCacTab";
 
@@ -19,10 +20,14 @@ export default function RoleHome({ area }) {
     setSelectedMenu(menu[0]);
   }, [area, menu]);
 
-  const tenTab = (selectedMenu || "").toLowerCase();
+  const tenTab = (selectedMenu || "").normalize("NFC").toLowerCase();
+  const isFixedBookingTab = tenTab.includes("cố định");
+
   const isStaffBookingTab =
     area === "staff" &&
+    !isFixedBookingTab &&
     (tenTab.includes("đơn") || tenTab.includes("tổng quan"));
+
   const isCustomerBookingTab =
     area === "customer" &&
     (selectedMenu === "Đặt sân" || selectedMenu === "Lịch sân trống");
@@ -36,6 +41,12 @@ export default function RoleHome({ area }) {
 
   const isCourtManagementTab =
     area === "admin" && tenTab.includes("sân");
+
+  const isAdminOtherTab =
+    area === "admin" &&
+    (tenTab.includes("cấu hình") ||
+      tenTab.includes("giao dịch") ||
+      tenTab.includes("thông báo"));
 
   return (
     <div
@@ -180,6 +191,8 @@ export default function RoleHome({ area }) {
           <QuanLyNguoiDung />
         ) : isCourtManagementTab ? (
           <QuanLySan />
+        ) : isAdminOtherTab ? (
+          <AdminCacTab tabName={selectedMenu} />
         ) : (
           <p>
             Vai trò: <b>{title}</b> ({user?.role}) — Màn hình đang xây dựng.

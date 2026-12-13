@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import api, { getErrors } from "../api/client";
+import { docBaoTriKhungGio, kiemTraKhungGioBaoTri } from "./NhanVienCacTab";
 import "../dashboard.css";
 
-function generateTimeSlots() {
+function buildDefaultSlots() {
   const slots = [];
   for (let h = 6; h < 22; h++) {
     const hh = String(h).padStart(2, "0");
@@ -13,11 +14,44 @@ function generateTimeSlots() {
   return slots;
 }
 
-const TIME_SLOTS = generateTimeSlots();
+function add30Minutes(hhmm) {
+  const [hStr, mStr] = String(hhmm).slice(0, 5).split(":");
+  const total = Number(hStr) * 60 + Number(mStr) + 30;
+  const eh = String(Math.floor(total / 60) % 24).padStart(2, "0");
+  const em = String(total % 60).padStart(2, "0");
+  return `${eh}:${em}`;
+}
+
+function buildSlotsFromPrices(pricesObj) {
+  const base = buildDefaultSlots();
+  if (!pricesObj || typeof pricesObj !== "object") return base;
+
+  const extra = Object.keys(pricesObj)
+    .map((k) => k.slice(0, 5))
+    .filter((t) => /^\d{2}:[03]0$/.test(t))
+    .sort()
+    .map((start) => `${start}-${add30Minutes(start)}`);
+
+  return Array.from(new Set([...base, ...extra])).sort();
+}
+
 const KEY_DON_TAM = "dragon_kh_bookings_v1";
 const dinhDangTien = (n) => `${Number(n || 0).toLocaleString("vi-VN")} đ`;
 
-// Ngày hôm nay theo giờ máy (không dùng toISOString vì bị lệch sang UTC)
+function chuanHoaSdtVn(raw) {
+  let digits = String(raw || "").replace(/[\s.-]/g, "").trim();
+  if (digits.startsWith("+84")) digits = "0" + digits.slice(3);
+  else if (digits.startsWith("84") && digits.length === 11) digits = "0" + digits.slice(2);
+  return digits;
+}
+
+function kiemTraSdtVn(raw) {
+  const s = chuanHoaSdtVn(raw);
+  if (!/^0(3|5|7|8|9)\d{8}$/.test(s)) return false;
+  if (/^0\d(\d)\1{7}$/.test(s)) return false;
+  return true;
+}
+
 function layHomNay() {
   const d = new Date();
   const mm = String(d.getMonth() + 1).padStart(2, "0");
@@ -25,26 +59,39 @@ function layHomNay() {
   return `${d.getFullYear()}-${mm}-${dd}`;
 }
 
-// Khung giờ đã trôi qua trong ngày hôm nay thì không cho chọn
 function daQua(date, slot) {
   return new Date(`${date}T${slot.slice(0, 5)}:00`).getTime() < Date.now();
 }
 
-function chuanHoaBooked(rawBooked) {
+function tachKhoangGioSlot(slot) {
+  const parts = String(slot || "").split("-");
+  const slotStart = (parts[0] || "").trim().slice(0, 5);
+  const slotEnd = (parts[1] || "").trim().slice(0, 5) || add30Minutes(slotStart);
+  return { slotStart, slotEnd };
+}
+
+function chuanHoaBooked(rawBooked, targetDate = "") {
   if (!Array.isArray(rawBooked)) return [];
   return rawBooked
     .map((item) => {
       if (typeof item === "string") {
-        const parts = item.split("_");
-        if (parts.length >= 2) {
-          const courtId = parts[0].trim();
-          const timePart = parts.slice(1).join("_").trim().slice(0, 5);
-          return `${courtId}_${timePart}`;
+        const trimmed = item.trim();
+        const match = trimmed.match(/^(\d+)[_:](\d{2}:\d{2})/);
+        if (match) {
+          return `${match[1]}_${match[2]}`;
         }
-        return item.trim();
+        return trimmed;
       }
       if (item && typeof item === "object") {
         const courtId = item.court_id ?? item.courtId;
+        const rawDt = String(item.slot_start ?? "");
+        if (courtId != null && rawDt.includes(" ")) {
+          const [dPart, tPart] = rawDt.split(" ");
+          if (!targetDate || dPart === targetDate) {
+            return `${courtId}_${tPart.slice(0, 5)}`;
+          }
+          return null;
+        }
         const rawSlot = String(item.slot ?? item.time ?? item.start_time ?? "");
         if (courtId != null && rawSlot) {
           return `${courtId}_${rawSlot.slice(0, 5)}`;
@@ -76,6 +123,7 @@ export default function KhachHangDatSan({ onChuyenTab, nhanVien = false }) {
   const [courts, setCourts] = useState([]);
   const [date, setDate] = useState(layHomNay);
   const [daDatSet, setDaDatSet] = useState(() => new Set());
+  const [dsBaoTriKhung, setDsBaoTriKhung] = useState(() => docBaoTriKhungGio());
   const [bangGia, setBangGia] = useState({});
   const [lanTai, setLanTai] = useState(0);
   const [selected, setSelected] = useState([]);
@@ -89,9 +137,41 @@ export default function KhachHangDatSan({ onChuyenTab, nhanVien = false }) {
   const [daThu, setDaThu] = useState(false);
   const [thanhCong, setThanhCong] = useState("");
 
-  // Đơn chờ thanh toán QR dành cho nhân viên mở cho khách quét ngay tại quầy
   const [donQrNhanVien, setDonQrNhanVien] = useState(null);
   const [now, setNow] = useState(() => Date.now());
+
+  const timeSlots = useMemo(() => buildSlotsFromPrices(bangGia), [bangGia]);
+
+  useEffect(() => {
+    const onBookingsChanged = () => setLanTai((n) => n + 1);
+    window.addEventListener("dragon_bookings_updated", onBookingsChanged);
+    return () => window.removeEventListener("dragon_bookings_updated", onBookingsChanged);
+  }, []);
+
+  useEffect(() => {
+    const syncBaoTri = () => {
+      const moi = docBaoTriKhungGio();
+      setDsBaoTriKhung(moi);
+      setSelected((prev) =>
+        prev.filter((item) => {
+          const { slotStart, slotEnd } = tachKhoangGioSlot(item.slot);
+          return !kiemTraKhungGioBaoTri(moi, {
+            courtId: item.court_id,
+            date,
+            slotStart,
+            slotEnd,
+          });
+        })
+      );
+    };
+    syncBaoTri();
+    window.addEventListener("storage", syncBaoTri);
+    window.addEventListener("dragon_maintenance_updated", syncBaoTri);
+    return () => {
+      window.removeEventListener("storage", syncBaoTri);
+      window.removeEventListener("dragon_maintenance_updated", syncBaoTri);
+    };
+  }, [date]);
 
   useEffect(() => {
     let huy = false;
@@ -104,7 +184,7 @@ export default function KhachHangDatSan({ onChuyenTab, nhanVien = false }) {
         const list = Array.isArray(resSan.data) ? resSan.data : resSan.data.data || [];
         setCourts(list);
         const rawBooked = resLich.data?.booked ?? resLich.data?.data?.booked ?? [];
-        setDaDatSet(new Set(chuanHoaBooked(rawBooked)));
+        setDaDatSet(new Set(chuanHoaBooked(rawBooked, date)));
         setBangGia(resLich.data?.prices || resLich.data?.data?.prices || {});
         setSelected([]);
         setMoXacNhan(false);
@@ -121,14 +201,12 @@ export default function KhachHangDatSan({ onChuyenTab, nhanVien = false }) {
     };
   }, [date, lanTai]);
 
-  // Đếm ngược giữ chỗ khi đang hiển thị QR cho khách
   useEffect(() => {
     if (!donQrNhanVien) return;
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [donQrNhanVien]);
 
-  // Tự động hỏi server mỗi 3 giây để cập nhật khi khách đã chuyển khoản QR
   const qrCode = donQrNhanVien?.code;
   useEffect(() => {
     if (!qrCode) return;
@@ -156,6 +234,16 @@ export default function KhachHangDatSan({ onChuyenTab, nhanVien = false }) {
     return bangGia[gio] ?? bangGia[`${gio}:00`] ?? null;
   }
 
+  function timBaoTriSlot(courtId, slot) {
+    const { slotStart, slotEnd } = tachKhoangGioSlot(slot);
+    return kiemTraKhungGioBaoTri(dsBaoTriKhung, {
+      courtId,
+      date,
+      slotStart,
+      slotEnd,
+    });
+  }
+
   const tongTien = useMemo(
     () => selected.reduce((sum, item) => sum + item.price, 0),
     [selected]
@@ -163,6 +251,7 @@ export default function KhachHangDatSan({ onChuyenTab, nhanVien = false }) {
 
   function toggleSlot(court, slot) {
     if (court.status !== "active") return;
+    if (timBaoTriSlot(court.id, slot)) return;
     const key = `${court.id}_${slot}`;
     if (daDatSet.has(`${court.id}_${slot.slice(0, 5)}`) || daQua(date, slot)) return;
     if (giaKhung(slot) === null) return;
@@ -187,18 +276,32 @@ export default function KhachHangDatSan({ onChuyenTab, nhanVien = false }) {
     e.preventDefault();
     if (selected.length === 0) return;
 
-    setDangLuu(true);
     setError("");
     setThanhCong("");
 
+    const tenSach = tenKhach.trim();
+    const sdtSach = chuanHoaSdtVn(sdt);
+
+    if (nhanVien) {
+      if (tenSach.length < 2) {
+        setError("Vui lòng nhập họ tên khách hàng (ít nhất 2 ký tự).");
+        return;
+      }
+      if (!kiemTraSdtVn(sdtSach)) {
+        setError("Số điện thoại không hợp lệ (phải đủ 10 số, đầu 03, 05, 07, 08 hoặc 09).");
+        return;
+      }
+    }
+
+    setDangLuu(true);
     const slots = selected.map(({ court_id, slot }) => ({ court_id, slot }));
 
     try {
       if (nhanVien) {
         const res = await api.post("/staff/bookings", {
           date,
-          customer_name: tenKhach.trim(),
-          customer_phone: sdt.trim(),
+          customer_name: tenSach,
+          customer_phone: sdtSach,
           paid: daThu,
           slots,
         });
@@ -216,6 +319,7 @@ export default function KhachHangDatSan({ onChuyenTab, nhanVien = false }) {
 
         setTenKhach("");
         setSdt("");
+        setDaThu(false);
       } else {
         await api.post("/bookings", { date, note: ghiChu.trim(), slots });
       }
@@ -248,6 +352,7 @@ export default function KhachHangDatSan({ onChuyenTab, nhanVien = false }) {
 
   async function huyDonQrNhanVien() {
     if (!donQrNhanVien?.code) return;
+    if (!window.confirm(`Hủy đơn giữ chỗ ${donQrNhanVien.code}?`)) return;
     try {
       await api.post(`/bookings/${donQrNhanVien.code}/cancel`);
       setError(`Đã hủy đơn giữ chỗ ${donQrNhanVien.code}.`);
@@ -302,7 +407,9 @@ export default function KhachHangDatSan({ onChuyenTab, nhanVien = false }) {
             </div>
             <p className="kh-countdown">
               {conLaiGiay > 0 ? (
-                <>Thời gian giữ chỗ còn lại: <b>{phut}:{giay}</b></>
+                <>
+                  Thời gian giữ chỗ còn lại: <b>{phut}:{giay}</b>
+                </>
               ) : (
                 <b>Đã hết thời gian giữ chỗ, đang kiểm tra lại...</b>
               )}
@@ -315,12 +422,32 @@ export default function KhachHangDatSan({ onChuyenTab, nhanVien = false }) {
           <div className="qls-form">
             <h2 className="qls-form__title">Thông tin chuyển khoản đơn {donQrNhanVien.code}</h2>
             <ul className="tqa-notice-list">
-              <li><span>Ngân hàng: </span><b>{pay?.bank || "—"}</b></li>
-              <li><span>Số tài khoản: </span><b>{pay?.account || "—"}</b></li>
-              {pay?.account_name && <li><span>Chủ tài khoản: </span><b>{pay.account_name}</b></li>}
-              <li><span>Số tiền: </span><b>{dinhDangTien(donQrNhanVien.total_amount)}</b></li>
-              <li><span>Nội dung CK: </span><b>{donQrNhanVien.code}</b></li>
-              <li><span>Ngày chơi: </span><b>{donQrNhanVien.date}</b></li>
+              <li>
+                <span>Ngân hàng: </span>
+                <b>{pay?.bank || "—"}</b>
+              </li>
+              <li>
+                <span>Số tài khoản: </span>
+                <b>{pay?.account || "—"}</b>
+              </li>
+              {pay?.account_name && (
+                <li>
+                  <span>Chủ tài khoản: </span>
+                  <b>{pay.account_name}</b>
+                </li>
+              )}
+              <li>
+                <span>Số tiền: </span>
+                <b>{dinhDangTien(donQrNhanVien.total_amount)}</b>
+              </li>
+              <li>
+                <span>Nội dung CK: </span>
+                <b>{donQrNhanVien.code}</b>
+              </li>
+              <li>
+                <span>Ngày chơi: </span>
+                <b>{donQrNhanVien.date}</b>
+              </li>
               <li>
                 <span>Khung giờ: </span>
                 <b>
@@ -330,7 +457,9 @@ export default function KhachHangDatSan({ onChuyenTab, nhanVien = false }) {
                 </b>
               </li>
             </ul>
-            <p className="kh-muted">Cho khách quét QR hoặc chuyển đúng số tiền và nội dung để hệ thống tự xác nhận.</p>
+            <p className="kh-muted">
+              Cho khách quét QR hoặc chuyển đúng số tiền và nội dung để hệ thống tự xác nhận.
+            </p>
 
             <div className="qls-form__actions">
               <button
@@ -372,11 +501,21 @@ export default function KhachHangDatSan({ onChuyenTab, nhanVien = false }) {
               Tổng số sân: <b>{courts.length}</b>
             </span>
             <div className="kh-legend">
-              <span><i className="kh-dot kh-dot--free" /> Trống</span>
-              <span><i className="kh-dot kh-dot--selected" /> Đang chọn</span>
-              <span><i className="kh-dot kh-dot--booked" /> Đã đặt</span>
-              <span><i className="kh-dot kh-dot--past" /> Đã qua</span>
-              <span><i className="kh-dot kh-dot--maint" /> Bảo trì</span>
+              <span>
+                <i className="kh-dot kh-dot--free" /> Trống
+              </span>
+              <span>
+                <i className="kh-dot kh-dot--selected" /> Đang chọn
+              </span>
+              <span>
+                <i className="kh-dot kh-dot--booked" /> Đã đặt
+              </span>
+              <span>
+                <i className="kh-dot kh-dot--past" /> Đã qua
+              </span>
+              <span>
+                <i className="kh-dot kh-dot--maint" /> Bảo trì
+              </span>
             </div>
           </div>
         </div>
@@ -387,26 +526,28 @@ export default function KhachHangDatSan({ onChuyenTab, nhanVien = false }) {
           <thead>
             <tr>
               <th className="kh-sticky-col">Sân / Khung giờ</th>
-              {TIME_SLOTS.map((slot) => (
+              {timeSlots.map((slot) => (
                 <th key={slot}>{slot}</th>
               ))}
             </tr>
           </thead>
           <tbody>
             {courts.map((court) => {
-              const isMaintenance = court.status !== "active";
+              const isMaintenanceFullDay = court.status !== "active";
               return (
                 <tr key={court.id}>
                   <td className="kh-sticky-col kh-court-cell">
                     <div>
                       <strong>{court.name}</strong>
-                      {isMaintenance && (
+                      {isMaintenanceFullDay && (
                         <span className="kh-tag-maint">(Bảo trì)</span>
                       )}
                     </div>
                   </td>
-                  {TIME_SLOTS.map((slot) => {
+                  {timeSlots.map((slot) => {
                     const key = `${court.id}_${slot}`;
+                    const maintSlot = timBaoTriSlot(court.id, slot);
+                    const isMaintenance = isMaintenanceFullDay || Boolean(maintSlot);
                     const isPicked = selected.some((item) => item.key === key);
                     const isBooked = daDatSet.has(`${court.id}_${slot.slice(0, 5)}`);
                     const isPast = daQua(date, slot);
@@ -419,18 +560,29 @@ export default function KhachHangDatSan({ onChuyenTab, nhanVien = false }) {
                       label = "—";
                     } else if (isBooked) {
                       cls = "kh-cell kh-cell--booked";
+                      label = "Đã đặt";
                     } else if (isPast) {
                       cls = "kh-cell kh-cell--past";
                     } else if (isPicked) {
                       cls = "kh-cell kh-cell--selected";
                     }
 
+                    const moTaBaoTri = maintSlot
+                      ? `Bảo trì ${maintSlot.start_time} - ${maintSlot.end_time}${
+                          maintSlot.reason ? ` (${maintSlot.reason})` : ""
+                        }`
+                      : "Đang bảo trì";
+
                     return (
                       <td
                         key={slot}
                         className={cls}
                         onClick={() => !disabled && toggleSlot(court, slot)}
-                        title={`${court.name} • ${slot} • ${(giaKhung(slot) ?? 0).toLocaleString("vi-VN")}đ`}
+                        title={
+                          isMaintenance
+                            ? `${court.name} • ${slot} • ${moTaBaoTri}`
+                            : `${court.name} • ${slot} • ${(giaKhung(slot) ?? 0).toLocaleString("vi-VN")}đ`
+                        }
                       >
                         {label}
                       </td>
@@ -447,8 +599,8 @@ export default function KhachHangDatSan({ onChuyenTab, nhanVien = false }) {
         <div className="qls-form">
           <div className="qls-form__head">
             <h2 className="qls-form__title">
-              Đã chọn {selected.length} khung giờ ({selected.length * 30} phút) ngày{" "}
-              {date} — Tạm tính: {tongTien.toLocaleString("vi-VN")} đ
+              Đã chọn {selected.length} khung giờ ({selected.length * 30} phút) ngày {date} — Tạm
+              tính: {tongTien.toLocaleString("vi-VN")} đ
             </h2>
           </div>
 
@@ -499,6 +651,7 @@ export default function KhachHangDatSan({ onChuyenTab, nhanVien = false }) {
                         value={sdt}
                         onChange={(e) => setSdt(e.target.value)}
                         placeholder="09xxxxxxxx"
+                        maxLength={12}
                         required
                       />
                     </label>
@@ -525,11 +678,7 @@ export default function KhachHangDatSan({ onChuyenTab, nhanVien = false }) {
               )}
 
               <div className="qls-form__actions">
-                <button
-                  type="submit"
-                  className="qls-btn-primary"
-                  disabled={dangLuu}
-                >
+                <button type="submit" className="qls-btn-primary" disabled={dangLuu}>
                   {dangLuu
                     ? "Đang đặt..."
                     : nhanVien
